@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YouTube Focus Mode</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="logo">
+        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="12" r="10" fill="#FF0000"/>
+          <polygon points="9.5,7.5 9.5,16.5 17,12" fill="white"/>
+        </svg>
+        <span class="logo-text">Focus Mode</span>
+      </div>
+      <span class="status-pill" id="status-pill">Off</span>
+    </header>
+
+    <main class="main">
+      <p class="section-title">Mode</p>
+      <div class="mode-selector" role="radiogroup" aria-label="Focus mode">
+        <button type="button" class="mode-btn" data-mode="off" role="radio" aria-checked="false">Off</button>
+        <button type="button" class="mode-btn" data-mode="normal" role="radio" aria-checked="false">Normal</button>
+        <button type="button" class="mode-btn" data-mode="advanced" role="radio" aria-checked="false">Advanced</button>
+        <button type="button" class="mode-btn god" data-mode="god" role="radio" aria-checked="false">God</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="mode-info">
+        <p class="info-title" id="info-title">Off</p>
+        <p class="info-desc" id="info-desc">YouTube behaves normally. Nothing is hidden or locked.</p>
+        <p class="info-subtitle" id="allow-title" hidden>You still get</p>
+        <ul class="info-list allow-list" id="allow-list"></ul>
+        <p class="info-subtitle" id="block-title" hidden>Blocked</p>
+        <ul class="info-list block-list" id="block-list"></ul>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span id="page-note">Shorts are removed in every active mode</span>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
