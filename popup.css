@@ -225,3 +225,345 @@ body {
   color: #717171;
   text-align: center;
 }
+
+/* ── Tab bar ── */
+.tab-bar {
+  display: flex;
+  border-bottom: 1px solid #272727;
+  padding: 0 16px;
+  gap: 2px;
+}
+
+.tab-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #717171;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 10px 7px;
+  cursor: pointer;
+  font-family: inherit;
+  margin-bottom: -1px;
+  transition: color 0.15s;
+}
+
+.tab-btn:hover { color: #f1f1f1; }
+.tab-btn.active { color: #f1f1f1; border-bottom-color: #ff4e4e; }
+.tab-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 2px; }
+
+/* ── Stats: time cards ── */
+.time-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.time-card {
+  background: #1a1a1a;
+  border: 1px solid #272727;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.time-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: #f1f1f1;
+  letter-spacing: -0.5px;
+  line-height: 1;
+}
+
+.time-label {
+  font-size: 11px;
+  color: #717171;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+/* ── Stats: 7-day chart ── */
+.chart {
+  margin-bottom: 2px;
+}
+
+.chart-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 48px;
+  margin-bottom: 4px;
+}
+
+.chart-bar {
+  flex: 1;
+  background: #3d3d3d;
+  border-radius: 3px 3px 0 0;
+  min-height: 2px;
+}
+
+.chart-bar.today { background: #ff4e4e; }
+
+.chart-labels {
+  display: flex;
+  gap: 4px;
+}
+
+.chart-label {
+  flex: 1;
+  font-size: 10px;
+  text-align: center;
+  color: #717171;
+}
+
+.chart-label.today { color: #ff4e4e; font-weight: 600; }
+
+/* ── Stats: pref groups ── */
+.pref-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pref-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pref-section-title {
+  margin-bottom: 0 !important;
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pref-label {
+  font-size: 13px;
+  color: #c9c9c9;
+}
+
+.pref-input-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pref-input {
+  width: 56px;
+  background: #1a1a1a;
+  border: 1px solid #272727;
+  border-radius: 6px;
+  color: #f1f1f1;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 7px;
+  text-align: center;
+  font-family: inherit;
+  -moz-appearance: textfield;
+}
+
+.pref-input::-webkit-outer-spin-button,
+.pref-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+.pref-input:focus { outline: none; border-color: #555; }
+
+.pref-input:disabled { opacity: 0.3; cursor: not-allowed; }
+
+.pref-unit {
+  font-size: 12px;
+  color: #717171;
+}
+
+/* ── Toggle switch ── */
+.toggle-wrap {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.toggle-wrap input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.toggle-track {
+  position: absolute;
+  inset: 0;
+  background: #3d3d3d;
+  border-radius: 999px;
+  transition: background 0.2s;
+}
+
+.toggle-track::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.2s;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+}
+
+.toggle-wrap input:checked + .toggle-track { background: #ff4e4e; }
+.toggle-wrap input:checked + .toggle-track::after { transform: translateX(16px); }
+.toggle-wrap:focus-within .toggle-track { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* ── Queue tab ── */
+
+.queue-add-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.queue-url-input {
+  flex: 1;
+  min-width: 0;
+  background: #1a1a1a;
+  border: 1px solid #272727;
+  border-radius: 8px;
+  color: #f1f1f1;
+  font-size: 12px;
+  padding: 7px 10px;
+  font-family: inherit;
+  outline: none;
+}
+
+.queue-url-input::placeholder { color: #555; }
+.queue-url-input:focus { border-color: #444; }
+
+.queue-add-btn {
+  flex-shrink: 0;
+  background: #ff4e4e;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s;
+}
+
+.queue-add-btn:hover { background: #e03c3c; }
+.queue-add-btn:disabled { background: #555; cursor: not-allowed; }
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.queue-list::-webkit-scrollbar { width: 4px; }
+.queue-list::-webkit-scrollbar-track { background: transparent; }
+.queue-list::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #1a1a1a;
+  border: 1px solid #272727;
+  border-radius: 8px;
+  padding: 7px 8px;
+  cursor: grab;
+  user-select: none;
+  transition: background 0.12s, opacity 0.12s, border-color 0.12s;
+}
+
+.queue-item:active { cursor: grabbing; }
+.queue-item.watched { opacity: 0.45; }
+.queue-item.dragging { opacity: 0.35; background: #222; }
+.queue-item.drag-over { background: #252525; border-color: #555; }
+
+.queue-drag-handle {
+  color: #555;
+  font-size: 15px;
+  flex-shrink: 0;
+  line-height: 1;
+  cursor: grab;
+}
+
+.queue-thumb {
+  width: 64px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+  background: #272727;
+}
+
+.queue-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queue-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f1f1f1;
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.queue-channel {
+  font-size: 10px;
+  color: #717171;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-watched-badge {
+  font-size: 13px;
+  color: #4caf50;
+  flex-shrink: 0;
+}
+
+.queue-remove-btn {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: #555;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-family: inherit;
+  line-height: 1;
+  transition: color 0.12s, background 0.12s;
+}
+
+.queue-remove-btn:hover { color: #ff4e4e; background: rgba(255,78,78,0.1); }
+
+.queue-empty {
+  padding: 28px 0;
+  text-align: center;
+  color: #555;
+  font-size: 12px;
+}

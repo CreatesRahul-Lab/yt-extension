@@ -9,6 +9,10 @@ const GOD_KEY = 'godState';
 // GOD_LOCK messages from content scripts.
 const godTabs = new Set();
 
+function getTodayKey() {
+  return new Date().toISOString().slice(0, 10); // "YYYY-MM-DD"
+}
+
 function reinjectContentScript(tabId) {
   if (!chrome.scripting || !chrome.scripting.executeScript) return;
   chrome.scripting.executeScript({
@@ -69,9 +73,20 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_STATE') {
-    chrome.storage.local.get(['mode', GOD_KEY], (data) => {
+    chrome.storage.local.get(['mode', GOD_KEY, 'sessionAlertMins', 'dailyLimitMins', 'watchStats'], (data) => {
       const mode = VALID_MODES.has(data.mode) ? data.mode : 'off';
-      sendResponse({ mode, godState: data[GOD_KEY] ?? null });
+      const todayKey = getTodayKey();
+      const todaySecs = (data.watchStats || {})[todayKey] || 0;
+      const limitMins = data.dailyLimitMins || 0;
+      sendResponse({
+        mode,
+        godState: data[GOD_KEY] ?? null,
+        prefs: {
+          sessionAlertMins: data.sessionAlertMins ?? 0,
+          dailyLimitMins: limitMins,
+        },
+        limitReachedToday: limitMins > 0 && todaySecs >= limitMins * 60,
+      });
     });
     return true;
   }
@@ -126,6 +141,118 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.storage.local.set({
         [GOD_KEY]: { ...prev, completed: true },
       }, () => sendResponse({ ok: true }));
+    });
+    return true;
+  }
+
+  if (message.type === 'WATCH_TICK') {
+    const secs = typeof message.seconds === 'number' ? Math.min(Math.max(message.seconds, 0), 60) : 0;
+    if (secs === 0) { sendResponse({ ok: true }); return true; }
+    chrome.storage.local.get(['watchStats', 'dailyLimitMins'], (data) => {
+      const key = getTodayKey();
+      const stats = data.watchStats || {};
+      stats[key] = (stats[key] || 0) + secs;
+      const limitMins = data.dailyLimitMins || 0;
+      chrome.storage.local.set({ watchStats: stats }, () => {
+        if (limitMins > 0 && stats[key] >= limitMins * 60) {
+          chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
+            tabs.forEach((t) => {
+              chrome.tabs.sendMessage(t.id, { type: 'LIMIT_REACHED' }).catch(() => {});
+            });
+          });
+        }
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'GET_STATS') {
+    chrome.storage.local.get(['watchStats', 'sessionAlertMins', 'dailyLimitMins'], (data) => {
+      sendResponse({
+        watchStats: data.watchStats || {},
+        sessionAlertMins: data.sessionAlertMins ?? 0,
+        dailyLimitMins: data.dailyLimitMins ?? 0,
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'GET_QUEUE') {
+    chrome.storage.local.get('videoQueue', (data) => {
+      sendResponse({ queue: data.videoQueue || [] });
+    });
+    return true;
+  }
+
+  if (message.type === 'SET_QUEUE') {
+    const queue = Array.isArray(message.queue) ? message.queue : [];
+    chrome.storage.local.set({ videoQueue: queue }, () => {
+      sendResponse({ ok: true });
+      chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
+        tabs.forEach((t) =>
+          chrome.tabs.sendMessage(t.id, { type: 'QUEUE_CHANGED', queue }).catch(() => {})
+        );
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'MARK_WATCHED') {
+    chrome.storage.local.get(['videoQueue', 'mode'], (data) => {
+      const queue = (data.videoQueue || []).map((item) =>
+        item.id === message.videoId ? { ...item, watched: true } : item
+      );
+      const allDone = queue.length > 0 && queue.every((item) => item.watched);
+      chrome.storage.local.set({ videoQueue: queue }, () => {
+        sendResponse({ ok: true, queue, allDone });
+        chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
+          tabs.forEach((t) => {
+            const msg = allDone
+              ? { type: 'QUEUE_ALL_DONE', mode: data.mode, queue }
+              : { type: 'QUEUE_CHANGED', queue };
+            chrome.tabs.sendMessage(t.id, msg).catch(() => {});
+          });
+        });
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'SET_PREFS') {
+    const writes = {};
+    if (typeof message.sessionAlertMins === 'number') writes.sessionAlertMins = message.sessionAlertMins;
+    if (typeof message.dailyLimitMins === 'number') writes.dailyLimitMins = message.dailyLimitMins;
+    if (Object.keys(writes).length === 0) { sendResponse({ ok: true }); return true; }
+    chrome.storage.local.set(writes, () => {
+      sendResponse({ ok: true });
+      // Unconditionally re-inject all YouTube tabs so they pick up the new prefs.
+      // A PING-based check doesn't work: orphaned/old content scripts still have
+      // a message listener alive, so the send resolves instead of rejecting, and
+      // .catch() is never triggered. Re-injection is the only reliable approach.
+      // We skip God mode to avoid disrupting an active locked session.
+      chrome.storage.local.get('mode', (modeData) => {
+        if (modeData.mode === 'god') return;
+        chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
+          tabs.forEach((t) => reinjectContentScript(t.id));
+        });
+      });
+      // If a daily limit was just set, check immediately whether today's
+      // watch time already exceeds it and broadcast LIMIT_REACHED if so.
+      const newLimit = writes.dailyLimitMins;
+      if (typeof newLimit === 'number' && newLimit > 0) {
+        chrome.storage.local.get('watchStats', (data) => {
+          const key = getTodayKey();
+          const todaySecs = (data.watchStats || {})[key] || 0;
+          if (todaySecs >= newLimit * 60) {
+            chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
+              tabs.forEach((t) => {
+                chrome.tabs.sendMessage(t.id, { type: 'LIMIT_REACHED' }).catch(() => {});
+              });
+            });
+          }
+        });
+      }
     });
     return true;
   }

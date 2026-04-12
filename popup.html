@@ -19,25 +19,105 @@
       <span class="status-pill" id="status-pill">Off</span>
     </header>
 
+    <nav class="tab-bar">
+      <button class="tab-btn active" data-tab="mode">Mode</button>
+      <button class="tab-btn" data-tab="stats">Stats</button>
+      <button class="tab-btn" data-tab="queue">Queue</button>
+    </nav>
+
     <main class="main">
-      <p class="section-title">Mode</p>
-      <div class="mode-selector" role="radiogroup" aria-label="Focus mode">
-        <button type="button" class="mode-btn" data-mode="off" role="radio" aria-checked="false">Off</button>
-        <button type="button" class="mode-btn" data-mode="normal" role="radio" aria-checked="false">Normal</button>
-        <button type="button" class="mode-btn" data-mode="advanced" role="radio" aria-checked="false">Advanced</button>
-        <button type="button" class="mode-btn god" data-mode="god" role="radio" aria-checked="false">God</button>
+
+      <!-- ── Mode tab ── -->
+      <div class="tab-panel" id="tab-mode">
+        <p class="section-title">Mode</p>
+        <div class="mode-selector" role="radiogroup" aria-label="Focus mode">
+          <button type="button" class="mode-btn" data-mode="off" role="radio" aria-checked="false">Off</button>
+          <button type="button" class="mode-btn" data-mode="normal" role="radio" aria-checked="false">Normal</button>
+          <button type="button" class="mode-btn" data-mode="advanced" role="radio" aria-checked="false">Advanced</button>
+          <button type="button" class="mode-btn god" data-mode="god" role="radio" aria-checked="false">God</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="mode-info">
+          <p class="info-title" id="info-title">Off</p>
+          <p class="info-desc" id="info-desc">YouTube behaves normally. Nothing is hidden or locked.</p>
+          <p class="info-subtitle" id="allow-title" hidden>You still get</p>
+          <ul class="info-list allow-list" id="allow-list"></ul>
+          <p class="info-subtitle" id="block-title" hidden>Blocked</p>
+          <ul class="info-list block-list" id="block-list"></ul>
+        </div>
       </div>
 
-      <div class="divider"></div>
+      <!-- ── Stats tab ── -->
+      <div class="tab-panel" id="tab-stats" hidden>
+        <p class="section-title">Watch Time</p>
+        <div class="time-cards">
+          <div class="time-card">
+            <span class="time-val" id="today-time">—</span>
+            <span class="time-label">Today</span>
+          </div>
+          <div class="time-card">
+            <span class="time-val" id="week-time">—</span>
+            <span class="time-label">This week</span>
+          </div>
+        </div>
+        <div class="chart">
+          <div class="chart-bars" id="chart-bars"></div>
+          <div class="chart-labels" id="chart-labels"></div>
+        </div>
 
-      <div class="mode-info">
-        <p class="info-title" id="info-title">Off</p>
-        <p class="info-desc" id="info-desc">YouTube behaves normally. Nothing is hidden or locked.</p>
-        <p class="info-subtitle" id="allow-title" hidden>You still get</p>
-        <ul class="info-list allow-list" id="allow-list"></ul>
-        <p class="info-subtitle" id="block-title" hidden>Blocked</p>
-        <ul class="info-list block-list" id="block-list"></ul>
+        <div class="divider"></div>
+
+        <div class="pref-group">
+          <div class="pref-header">
+            <span class="section-title pref-section-title">Session Alert</span>
+            <label class="toggle-wrap">
+              <input type="checkbox" id="session-alert-toggle">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div class="pref-row">
+            <span class="pref-label">Alert after</span>
+            <div class="pref-input-group">
+              <input type="number" id="session-alert-input" class="pref-input" min="1" max="480" value="30">
+              <span class="pref-unit">min</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="pref-group">
+          <div class="pref-header">
+            <span class="section-title pref-section-title">Daily Limit</span>
+            <label class="toggle-wrap">
+              <input type="checkbox" id="daily-limit-toggle">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div class="pref-row">
+            <span class="pref-label">Lock YouTube after</span>
+            <div class="pref-input-group">
+              <input type="number" id="daily-limit-input" class="pref-input" min="1" max="1440" value="60">
+              <span class="pref-unit">min/day</span>
+            </div>
+          </div>
+        </div>
       </div>
+
+      <!-- ── Queue tab ── -->
+      <div class="tab-panel" id="tab-queue" hidden>
+        <p class="section-title">My Queue</p>
+        <div class="queue-add-row">
+          <input type="url" id="queue-url-input" class="queue-url-input"
+                 placeholder="Paste YouTube URL…" autocomplete="off" />
+          <button id="queue-add-btn" class="queue-add-btn">Add</button>
+        </div>
+        <div id="queue-list" class="queue-list"></div>
+        <div id="queue-empty" class="queue-empty" hidden>No videos queued yet</div>
+      </div>
+
     </main>
 
     <footer class="footer">

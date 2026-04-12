@@ -45,16 +45,16 @@
     'ytd-watch-next-secondary-results-renderer',
     '#secondary-inner',
 
-    // Below-player recommendations
-    'ytd-item-section-renderer',
+    // Below-player recommendations (scoped to avoid hiding watch-page wrapper)
+    '#secondary ytd-item-section-renderer',
     '#items ytd-compact-video-renderer',
     '#items > ytd-shelf-renderer',
     '#below #items ytd-reel-shelf-renderer',
     'ytd-watch-next-secondary-results-renderer[shelf-pages]',
-    'ytd-shelf-renderer',
-    'ytd-horizontal-card-list-renderer',
-    'ytd-rich-section-renderer',
-    '#contents.ytd-item-section-renderer',
+    '#secondary ytd-shelf-renderer',
+    '#secondary ytd-horizontal-card-list-renderer',
+    'ytd-browse ytd-rich-section-renderer',
+    '#secondary #contents.ytd-item-section-renderer',
 
     // End-screen overlays
     '.html5-endscreen',
@@ -152,6 +152,11 @@
         overscroll-behavior-x: none !important;
         overscroll-behavior-y: none !important;
       }
+      ytd-player, #movie_player, .html5-video-player,
+      #primary-inner, video {
+        visibility: visible !important;
+        opacity: 1 !important;
+      }
     `;
   }
 
@@ -160,6 +165,11 @@
   function shouldBlock(el) {
     if (!(el instanceof Element)) return false;
     if (BLOCK_IDS.has(el.id)) return true;
+    // Never block the video player or any element inside it — player overlays
+    // like ytp-upnext-autoplay share class fragments with our block list but
+    // must never be hidden (audio plays but video becomes invisible otherwise).
+    if (el.id === 'movie_player') return false;
+    if (el.closest && el.closest('ytd-player, #movie_player')) return false;
     const cls = el.className;
     if (typeof cls !== 'string') return false;
     return BLOCK_FRAGMENTS.some((f) => cls.includes(f));
@@ -282,7 +292,11 @@
 
   function startAutoplayKiller() {
     disableAutoplay();
-    if (!autoplayInterval) autoplayInterval = setInterval(disableAutoplay, 2000);
+    attachQueueEndedListener();
+    if (!autoplayInterval) autoplayInterval = setInterval(() => {
+      disableAutoplay();
+      attachQueueEndedListener();
+    }, 2000);
   }
 
   function stopAutoplayKiller() {
@@ -578,6 +592,9 @@
     if (document.fullscreenElement && document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
     }
+    // Queue: mark video watched and advance to next (or show all-done screen).
+    const _qVid = getCurrentVideoId();
+    if (_qVid) onQueueVideoWatched(_qVid);
   }
 
   function stopGodLock() {
@@ -707,9 +724,431 @@
     seek();
   }
 
+  // ─── Watch-time tracking & session timer ─────────────────────────────────
+
+  const LIMIT_BLOCKER_ID = 'yt-focus-limit-blocker';
+  let sessionWatchedSeconds = 0;
+  let sessionAlertMins = 0;
+  let dailyLimitMins = 0;
+  let sessionAlerted = false;
+  let watchTickAccum = 0;
+  let watchTrackInterval = null;
+
+  function startWatchTracking() {
+    if (watchTrackInterval) return;
+    watchTrackInterval = setInterval(() => {
+      const video = document.querySelector('video');
+      if (!video || video.paused || video.ended) return;
+      sessionWatchedSeconds += 1;
+      watchTickAccum += 1;
+      // Session alert
+      if (!sessionAlerted && sessionAlertMins > 0 &&
+          sessionWatchedSeconds >= sessionAlertMins * 60) {
+        sessionAlerted = true;
+        showSessionAlert(sessionAlertMins);
+      }
+      // Flush to background every 10 s
+      if (watchTickAccum >= 10) {
+        const secs = watchTickAccum;
+        watchTickAccum = 0;
+        chrome.runtime.sendMessage({ type: 'WATCH_TICK', seconds: secs }).catch(() => {});
+      }
+    }, 1000);
+  }
+
+  function flushWatchTick() {
+    if (watchTickAccum > 0) {
+      const secs = watchTickAccum;
+      watchTickAccum = 0;
+      chrome.runtime.sendMessage({ type: 'WATCH_TICK', seconds: secs }).catch(() => {});
+    }
+  }
+
+  function stopWatchTracking() {
+    if (watchTrackInterval) { clearInterval(watchTrackInterval); watchTrackInterval = null; }
+    flushWatchTick();
+  }
+
+  function showSessionAlert(mins) {
+    const id = 'yt-focus-session-alert';
+    if (document.getElementById(id)) return;
+    const el = document.createElement('div');
+    el.id = id;
+    el.style.cssText = [
+      'position:fixed', 'top:0', 'left:0', 'right:0',
+      'background:linear-gradient(90deg,#e65100,#ff9800)',
+      'color:#fff', 'padding:8px 16px', 'text-align:center',
+      'font:600 13px -apple-system,Segoe UI,Roboto,sans-serif',
+      'letter-spacing:0.2px', 'z-index:2147483643',
+      'display:flex', 'align-items:center', 'justify-content:center', 'gap:12px',
+    ].join(';');
+    const text = document.createElement('span');
+    text.textContent = `You've been watching for ${mins} minute${mins !== 1 ? 's' : ''}. Time to take a break?`;
+    const dismiss = document.createElement('button');
+    dismiss.textContent = 'Dismiss';
+    dismiss.style.cssText = [
+      'background:none', 'border:1px solid rgba(255,255,255,0.6)',
+      'color:#fff', 'padding:3px 10px', 'border-radius:4px',
+      'cursor:pointer', 'font-family:inherit', 'font-size:12px', 'font-weight:600',
+    ].join(';');
+    dismiss.addEventListener('click', () => el.remove());
+    el.appendChild(text);
+    el.appendChild(dismiss);
+    (document.body || document.documentElement).appendChild(el);
+  }
+
+  function showLimitBlocker() {
+    if (document.getElementById(LIMIT_BLOCKER_ID)) return;
+    if (currentMode === 'god') return; // God mode takes precedence
+    const overlay = document.createElement('div');
+    overlay.id = LIMIT_BLOCKER_ID;
+    overlay.style.cssText = [
+      'position:fixed', 'inset:0',
+      'background:rgba(0,0,0,0.97)',
+      'z-index:2147483645',
+      'display:flex', 'align-items:center', 'justify-content:center',
+      'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
+    ].join(';');
+    const box = document.createElement('div');
+    box.style.cssText = 'text-align:center;color:#fff;max-width:480px;padding:0 24px;';
+    const icon = document.createElement('div');
+    icon.textContent = '⏰';
+    icon.style.cssText = 'font-size:48px;margin-bottom:16px;';
+    const title = document.createElement('div');
+    title.textContent = 'Daily limit reached';
+    title.style.cssText = 'font-size:28px;font-weight:800;margin-bottom:12px;color:#ff9800;';
+    const msg = document.createElement('div');
+    msg.textContent = `You've hit your ${dailyLimitMins}-minute daily watch limit. Come back tomorrow!`;
+    msg.style.cssText = 'font-size:15px;color:#aaa;line-height:1.55;';
+    box.appendChild(icon);
+    box.appendChild(title);
+    box.appendChild(msg);
+    overlay.appendChild(box);
+    (document.body || document.documentElement).appendChild(overlay);
+    const v = document.querySelector('video');
+    if (v && !v.paused) v.pause();
+  }
+
+  function hideLimitBlocker() {
+    const el = document.getElementById(LIMIT_BLOCKER_ID);
+    if (el) el.remove();
+  }
+
   // ─── State ────────────────────────────────────────────────────────────────
 
   let currentMode = 'off';
+  let currentQueue = [];
+
+  // ─── Queue helpers ────────────────────────────────────────────────────────
+
+  function isVideoInQueue(videoId) {
+    return currentQueue.some((item) => item.id === videoId);
+  }
+
+  function hasActiveQueue() {
+    return currentQueue.length > 0;
+  }
+
+  function isHomepage() {
+    const p = location.pathname;
+    return p === '/' || p === '/feed/trending' || p === '/feed/subscriptions' ||
+           p === '/feed/explore' || p.startsWith('/feed/');
+  }
+
+  function getCurrentVideoId() {
+    return new URLSearchParams(location.search).get('v') || null;
+  }
+
+  function loadQueue() {
+    chrome.runtime.sendMessage({ type: 'GET_QUEUE' }, (resp) => {
+      if (chrome.runtime.lastError) return;
+      currentQueue = resp?.queue || [];
+      checkQueueHomepage();
+      checkVideoRestriction();
+      applyQueueSearchFilter();
+    });
+  }
+
+  // ─── Queue homepage overlay ───────────────────────────────────────────────
+
+  const QUEUE_HOME_ID = 'yt-queue-homepage';
+
+  function showQueueHomepage() {
+    let el = document.getElementById(QUEUE_HOME_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = QUEUE_HOME_ID;
+      el.style.cssText = [
+        'position:fixed', 'inset:0', 'background:#0f0f0f',
+        'z-index:10000', 'overflow-y:auto',
+        'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
+        'padding:24px',
+      ].join(';');
+      (document.body || document.documentElement).appendChild(el);
+    }
+
+    el.innerHTML = '';
+
+    const header = document.createElement('div');
+    header.style.cssText = 'max-width:920px;margin:0 auto 24px;display:flex;align-items:center;justify-content:space-between;';
+    const modeBadgeColor = currentMode === 'god' ? '#ff5b7a' : '#f5b454';
+    header.innerHTML =
+      `<div style="display:flex;align-items:center;gap:10px;">` +
+        `<svg width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#FF0000"/><polygon points="9.5,7.5 9.5,16.5 17,12" fill="white"/></svg>` +
+        `<span style="font-size:20px;font-weight:700;color:#f1f1f1;">My Queue</span>` +
+      `</div>` +
+      `<span style="font-size:11px;font-weight:700;color:${modeBadgeColor};letter-spacing:1px;text-transform:uppercase;">${currentMode === 'god' ? 'God Mode' : 'Advanced Mode'}</span>`;
+    el.appendChild(header);
+
+    if (!currentQueue.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'max-width:920px;margin:80px auto;text-align:center;color:#717171;';
+      empty.innerHTML =
+        `<div style="font-size:48px;margin-bottom:16px;">📋</div>` +
+        `<div style="font-size:18px;font-weight:600;margin-bottom:8px;color:#aaa;">Queue is empty</div>` +
+        `<div style="font-size:14px;">Add videos from the extension popup</div>`;
+      el.appendChild(empty);
+      return;
+    }
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'max-width:920px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;';
+
+    currentQueue.forEach((item) => {
+      const card = document.createElement('div');
+      card.style.cssText = [
+        'background:#1a1a1a', 'border-radius:12px', 'overflow:hidden',
+        'border:1px solid #272727', 'transition:transform 0.15s,box-shadow 0.15s',
+        item.watched ? 'opacity:0.5' : 'cursor:pointer',
+      ].join(';');
+
+      const thumbWrap = document.createElement('div');
+      thumbWrap.style.cssText = 'position:relative;';
+      thumbWrap.innerHTML =
+        `<img src="${item.thumbnail}" alt="" style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block;" />` +
+        (item.watched
+          ? `<div style="position:absolute;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;"><span style="font-size:36px;color:#4caf50;">✓</span></div>`
+          : '');
+
+      const info = document.createElement('div');
+      info.style.cssText = 'padding:12px;';
+      info.innerHTML =
+        `<div style="font-size:14px;font-weight:600;color:#f1f1f1;line-height:1.4;margin-bottom:4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${item.title.replace(/</g, '&lt;')}</div>` +
+        `<div style="font-size:12px;color:#aaa;">${item.channel.replace(/</g, '&lt;')}</div>`;
+
+      card.appendChild(thumbWrap);
+      card.appendChild(info);
+
+      if (!item.watched) {
+        card.addEventListener('mouseenter', () => {
+          card.style.transform = 'scale(1.02)';
+          card.style.boxShadow = '0 8px 24px rgba(0,0,0,0.5)';
+        });
+        card.addEventListener('mouseleave', () => {
+          card.style.transform = '';
+          card.style.boxShadow = '';
+        });
+        card.addEventListener('click', () => {
+          hideQueueHomepage(); // remove overlay before YouTube mounts the player
+          location.href = item.url;
+        });
+      }
+
+      grid.appendChild(card);
+    });
+
+    el.appendChild(grid);
+  }
+
+  function hideQueueHomepage() {
+    const el = document.getElementById(QUEUE_HOME_ID);
+    if (el) el.remove();
+  }
+
+  function checkQueueHomepage() {
+    if (currentMode !== 'advanced' && currentMode !== 'god') {
+      hideQueueHomepage();
+      return;
+    }
+    if (!isHomepage() || !hasActiveQueue()) {
+      hideQueueHomepage();
+      return;
+    }
+    showQueueHomepage();
+  }
+
+  // ─── Video restriction overlay ────────────────────────────────────────────
+
+  const NOT_IN_QUEUE_ID = 'yt-not-in-queue-overlay';
+
+  function showNotInQueueOverlay() {
+    if (document.getElementById(NOT_IN_QUEUE_ID)) return;
+    const el = document.createElement('div');
+    el.id = NOT_IN_QUEUE_ID;
+    el.style.cssText = [
+      'position:fixed', 'inset:0', 'background:rgba(0,0,0,0.97)',
+      'z-index:2147483640',
+      'display:flex', 'align-items:center', 'justify-content:center',
+      'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
+    ].join(';');
+    const modeLabel = currentMode === 'god' ? 'God' : 'Advanced';
+    el.innerHTML =
+      `<div style="text-align:center;color:#fff;max-width:480px;padding:24px;">` +
+        `<div style="font-size:48px;margin-bottom:16px;">🚫</div>` +
+        `<div style="font-size:22px;font-weight:800;margin-bottom:12px;color:#ff5b7a;">Yeh video tumhari list mein nahi hai</div>` +
+        `<div style="font-size:14px;color:#aaa;line-height:1.55;margin-bottom:24px;">${modeLabel} mode mein sirf queue mein add ki hui videos dekh sakte ho.</div>` +
+        `<button id="yt-back-to-queue-btn" style="background:#1f1f1f;color:#f1f1f1;border:1px solid #444;padding:10px 28px;font-size:14px;font-weight:600;border-radius:8px;cursor:pointer;font-family:inherit;">Queue pe wapas jao</button>` +
+      `</div>`;
+    (document.body || document.documentElement).appendChild(el);
+    el.querySelector('#yt-back-to-queue-btn').addEventListener('click', () => {
+      location.href = 'https://www.youtube.com/';
+    });
+    const v = document.querySelector('video');
+    if (v && !v.paused) v.pause();
+  }
+
+  function hideNotInQueueOverlay() {
+    const el = document.getElementById(NOT_IN_QUEUE_ID);
+    if (el) el.remove();
+  }
+
+  function checkVideoRestriction() {
+    if (currentMode !== 'advanced' && currentMode !== 'god') return;
+    if (!location.pathname.startsWith('/watch')) return;
+    if (!hasActiveQueue()) return;
+    const videoId = getCurrentVideoId();
+    if (!videoId) return;
+    if (isVideoInQueue(videoId)) {
+      hideNotInQueueOverlay();
+    } else {
+      showNotInQueueOverlay();
+    }
+  }
+
+  // ─── Search result filter ─────────────────────────────────────────────────
+
+  function applyQueueSearchFilter() {
+    if (currentMode !== 'advanced' && currentMode !== 'god') return;
+    if (!location.href.includes('/results')) return;
+    if (!hasActiveQueue()) return;
+    setTimeout(() => {
+      document.querySelectorAll('ytd-video-renderer').forEach((renderer) => {
+        const link = renderer.querySelector('a#video-title');
+        if (!link) return;
+        const m = (link.href || '').match(/[?&]v=([^&]+)/);
+        const videoId = m?.[1];
+        if (!videoId) return;
+        if (isVideoInQueue(videoId)) {
+          renderer.style.removeProperty('display');
+          renderer.style.outline = '2px solid #4caf50';
+          renderer.style.borderRadius = '8px';
+        } else {
+          renderer.style.display = 'none';
+        }
+      });
+    }, 800);
+  }
+
+  // ─── Auto-fullscreen for God mode queue ───────────────────────────────────
+
+  function autoEnterFullscreen() {
+    if (!location.pathname.startsWith('/watch')) return;
+    if (document.fullscreenElement) return;
+    let attempts = 0;
+    const tryFs = () => {
+      if (document.fullscreenElement) return;
+      const player = document.querySelector('.html5-video-player')
+                  || document.querySelector('#movie_player');
+      if (player && player.requestFullscreen) {
+        player.requestFullscreen().catch(() => {
+          const btn = document.querySelector('.ytp-fullscreen-button');
+          if (btn) btn.click();
+        });
+        return;
+      }
+      const btn = document.querySelector('.ytp-fullscreen-button');
+      if (btn) { btn.click(); return; }
+      if (++attempts < 20) setTimeout(tryFs, 500);
+    };
+    setTimeout(tryFs, 1200);
+  }
+
+  // ─── Queue watch completion ───────────────────────────────────────────────
+
+  function onQueueVideoWatched(videoId) {
+    if (!videoId) return;
+    // Optimistically mark local copy to prevent double-calling
+    const item = currentQueue.find((i) => i.id === videoId);
+    if (!item || item.watched) return;
+    item.watched = true;
+
+    chrome.runtime.sendMessage({ type: 'MARK_WATCHED', videoId }, (resp) => {
+      if (chrome.runtime.lastError) return;
+      currentQueue = resp?.queue || currentQueue;
+      if (resp?.allDone) {
+        showAllDoneScreen();
+        return;
+      }
+      const next = currentQueue.find((i) => !i.watched);
+      if (next) {
+        setTimeout(() => { location.href = next.url; }, 1500);
+      } else {
+        showAllDoneScreen();
+      }
+    });
+  }
+
+  function attachQueueEndedListener() {
+    if (!location.pathname.startsWith('/watch')) return;
+    const video = document.querySelector('video');
+    if (!video || video.__queueEndListener) return;
+    video.__queueEndListener = () => {
+      if (currentMode === 'god') return; // God mode is handled via releaseGodLock
+      const videoId = getCurrentVideoId();
+      if (videoId) onQueueVideoWatched(videoId);
+    };
+    video.addEventListener('ended', video.__queueEndListener);
+  }
+
+  // ─── All-done screen ──────────────────────────────────────────────────────
+
+  const ALL_DONE_ID = 'yt-queue-all-done';
+
+  function showAllDoneScreen() {
+    if (document.getElementById(ALL_DONE_ID)) return;
+    const el = document.createElement('div');
+    el.id = ALL_DONE_ID;
+    el.style.cssText = [
+      'position:fixed', 'inset:0', 'background:#0f0f0f',
+      'z-index:2147483647',
+      'display:flex', 'align-items:center', 'justify-content:center',
+      'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
+    ].join(';');
+    const isGod = currentMode === 'god';
+    el.innerHTML =
+      `<div style="text-align:center;color:#fff;max-width:480px;padding:24px;">` +
+        `<div style="font-size:72px;margin-bottom:20px;">🎉</div>` +
+        `<div style="font-size:28px;font-weight:800;margin-bottom:12px;color:#4caf50;">Sab dekh liya!</div>` +
+        `<div style="font-size:16px;color:#aaa;line-height:1.55;margin-bottom:${isGod ? '0' : '24px'};">` +
+          (isGod
+            ? 'Queue khatam! Tab 3 seconds mein band ho jaayega.'
+            : 'Queue mein sab videos dekh li gayi.') +
+        `</div>` +
+        (!isGod
+          ? `<button id="yt-queue-done-btn" style="background:#1f1f1f;color:#f1f1f1;border:1px solid #444;padding:10px 28px;font-size:14px;font-weight:600;border-radius:8px;cursor:pointer;font-family:inherit;margin-top:24px;">YouTube band karo</button>`
+          : '') +
+      `</div>`;
+    (document.body || document.documentElement).appendChild(el);
+
+    if (isGod) {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      setTimeout(() => window.close(), 3000);
+    } else {
+      el.querySelector('#yt-queue-done-btn')?.addEventListener('click', () => window.close());
+    }
+  }
 
   function applyState(mode) {
     const prev = currentMode;
@@ -721,6 +1160,8 @@
       stopDomGuard();
       stopAutoplayKiller();
       stopGodLock();
+      hideQueueHomepage();
+      hideNotInQueueOverlay();
       return;
     }
 
@@ -743,6 +1184,11 @@
     } else if (prev === 'god') {
       stopGodLock();
     }
+
+    checkQueueHomepage();
+    checkVideoRestriction();
+    applyQueueSearchFilter();
+    attachQueueEndedListener();
   }
 
   function loadAndApply() {
@@ -752,29 +1198,75 @@
       applyState(mode);
       if (mode === 'god' && response?.godState) {
         tryResumeFromStorage(response.godState);
+      } else if (mode === 'god' && location.pathname.startsWith('/watch') && !response?.godState) {
+        // Fresh God mode session navigated here by popup — auto-enter fullscreen.
+        autoEnterFullscreen();
       }
+      if (response?.prefs) {
+        sessionAlertMins = response.prefs.sessionAlertMins ?? 0;
+        dailyLimitMins = response.prefs.dailyLimitMins ?? 0;
+      }
+      startWatchTracking();
+      if (response?.limitReachedToday) showLimitBlocker();
+      else hideLimitBlocker();
+      loadQueue();
     });
   }
 
   // ─── Message listener ─────────────────────────────────────────────────────
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message.type === 'STATE_CHANGED') applyState(message.mode);
+    if (message.type === 'STATE_CHANGED') {
+      applyState(message.mode);
+      startWatchTracking(); // ensure tracking runs after mode change or re-injection
+    }
+    if (message.type === 'LIMIT_REACHED') showLimitBlocker();
+    if (message.type === 'QUEUE_CHANGED') {
+      currentQueue = message.queue || [];
+      checkQueueHomepage();
+      checkVideoRestriction();
+      applyQueueSearchFilter();
+    }
+    if (message.type === 'QUEUE_ALL_DONE') {
+      currentQueue = message.queue || [];
+      showAllDoneScreen();
+    }
+    // PING is sent by background after SET_PREFS to verify this script is alive.
+    // Responding here prevents a catch() → reinjectContentScript on a healthy tab.
+  });
+
+  // Sync prefs live when changed from the popup
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.sessionAlertMins) {
+      sessionAlertMins = changes.sessionAlertMins.newValue ?? 30;
+      sessionAlerted = false;
+    }
+    if (changes.dailyLimitMins) {
+      dailyLimitMins = changes.dailyLimitMins.newValue ?? 0;
+      if (dailyLimitMins === 0) hideLimitBlocker();
+    }
   });
 
   // ─── Navigation events ────────────────────────────────────────────────────
 
   ['yt-navigate-finish', 'yt-page-data-updated', 'yt-player-updated'].forEach((evt) => {
     document.addEventListener(evt, () => {
+      startWatchTracking(); // always track regardless of focus mode
       if (currentMode === 'off') return;
       injectStyles();
       scanAndHide(document.documentElement);
       disableAutoplay();
+      checkQueueHomepage();
+      checkVideoRestriction();
+      applyQueueSearchFilter();
+      attachQueueEndedListener();
       if (currentMode === 'god') {
         // New video — re-arm the lock
         detachGodHandlers();
         godCompleted = false;
         startGodLock();
+        autoEnterFullscreen();
       }
     });
   });
@@ -801,9 +1293,15 @@
       stopDomGuard();
       stopAutoplayKiller();
       stopGodLock();
+      flushWatchTick();
+      stopWatchTracking();
       restoreAllHidden();
+      hideQueueHomepage();
+      hideNotInQueueOverlay();
     } catch (_) {}
   };
+
+  window.addEventListener('beforeunload', flushWatchTick);
 
   // ─── Boot ─────────────────────────────────────────────────────────────────
   loadAndApply();

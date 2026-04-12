@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__code-review-graph__detect_changes_tool"
+    ]
+  }
+}
