@@ -1,3 +1,11 @@
 # Added by code-review-graph
 .code-review-graph/
+
+# Claude IDE
 .claude/
+.claude/settings.json
+.claude/settings.local.json
+.claude/skills/debug-issue.md
+.claude/skills/explore-codebase.md
+.claude/skills/refactor-safely.md
+.claude/skills/review-changes.md
