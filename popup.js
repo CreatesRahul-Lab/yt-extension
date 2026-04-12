@@ -95,10 +95,9 @@ function updateUI(mode) {
   });
 }
 
-// Load current state
-chrome.runtime.sendMessage({ type: 'GET_STATE' }, (response) => {
-  if (chrome.runtime.lastError) return;
-  updateUI(response?.mode ?? 'off');
+// Load current state directly from storage (MV3-safe)
+chrome.storage.local.get('mode', (data) => {
+  updateUI(data.mode ?? 'off');
 });
 
 // React to mode changes coming from anywhere (background, other popup, another
@@ -149,16 +148,17 @@ function enterFullscreenInTab() {
 }
 
 function activateGodMode(prevMode) {
-  chrome.runtime.sendMessage({ type: 'GET_QUEUE' }, (queueResp) => {
-    if (chrome.runtime.lastError) { updateUI(prevMode); return; }
-    const firstUnwatched = (queueResp?.queue || []).find((item) => !item.watched);
+  // Read queue directly from storage — avoids service-worker sleep issues in MV3
+  chrome.storage.local.get('videoQueue', (data) => {
+    const queue = data.videoQueue || [];
+    const firstUnwatched = queue.find((item) => !item.watched);
 
     if (firstUnwatched) {
-      // Queue-based God mode: navigate to first unwatched queue video.
-      // Content script handles auto-fullscreen once the page loads.
+      // Queue-based God mode: set mode in storage directly, then navigate.
       updateUI('god');
-      chrome.runtime.sendMessage({ type: 'SET_STATE', mode: 'god' }, () => {
-        if (chrome.runtime.lastError) { updateUI(prevMode); return; }
+      chrome.storage.local.set({ mode: 'god' }, () => {
+        // Also notify background so it can track godTabs
+        chrome.runtime.sendMessage({ type: 'SET_STATE', mode: 'god' }).catch(() => {});
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
           const tab = tabs[0];
           if (tab?.url?.includes('youtube.com')) {
@@ -169,6 +169,10 @@ function activateGodMode(prevMode) {
           setTimeout(() => window.close(), 200);
         });
       });
+    } else if (queue.length > 0) {
+      // All videos watched — nothing to play
+      showToast('All queue videos are already watched. Add new videos.');
+      updateUI(prevMode);
     } else {
       // No queue — fallback: must already be on a watch page.
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -179,18 +183,15 @@ function activateGodMode(prevMode) {
           updateUI(prevMode);
           return;
         }
-        chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: enterFullscreenInTab,
-        }).then(() => {
-          updateUI('god');
-          chrome.runtime.sendMessage({ type: 'SET_STATE', mode: 'god' }, () => {
-            if (chrome.runtime.lastError) { updateUI(prevMode); return; }
-            setTimeout(() => window.close(), 250);
-          });
-        }).catch((err) => {
-          showToast('Could not start God mode: ' + (err?.message || 'unknown error'));
-          updateUI(prevMode);
+        // Set mode directly in storage first, then try fullscreen
+        updateUI('god');
+        chrome.storage.local.set({ mode: 'god' }, () => {
+          chrome.runtime.sendMessage({ type: 'SET_STATE', mode: 'god' }).catch(() => {});
+          chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: enterFullscreenInTab,
+          }).catch(() => {});
+          setTimeout(() => window.close(), 250);
         });
       });
     }
@@ -206,8 +207,10 @@ buttons.forEach((btn) => {
       return;
     }
     updateUI(mode);
-    chrome.runtime.sendMessage({ type: 'SET_STATE', mode }, () => {
-      if (chrome.runtime.lastError) updateUI(prevMode);
+    // Write directly to storage, then notify background
+    chrome.storage.local.set({ mode }, () => {
+      // Also tell background so it can broadcast STATE_CHANGED to content scripts
+      chrome.runtime.sendMessage({ type: 'SET_STATE', mode }).catch(() => {});
     });
   });
 });
@@ -331,7 +334,11 @@ function savePrefs() {
     ? Math.max(1, parseInt(limitInput.value, 10) || 60)
     : 0;
 
-  chrome.runtime.sendMessage({ type: 'SET_PREFS', sessionAlertMins, dailyLimitMins });
+  // Write directly to storage — service worker may be sleeping in MV3
+  chrome.storage.local.set({ sessionAlertMins, dailyLimitMins }, () => {
+    // Also notify background so it can check daily limit immediately
+    chrome.runtime.sendMessage({ type: 'SET_PREFS', sessionAlertMins, dailyLimitMins }).catch(() => {});
+  });
 }
 
 ['session-alert-toggle', 'session-alert-input', 'daily-limit-toggle', 'daily-limit-input'].forEach((id) => {
@@ -356,9 +363,16 @@ let draggingIdx = -1;
 function extractVideoId(url) {
   try {
     const u = new URL(url.trim());
+    // Standard watch URL: youtube.com/watch?v=VIDEO_ID
     if (u.hostname.includes('youtube.com') && u.pathname === '/watch') {
       return u.searchParams.get('v');
     }
+    // Live, shorts, embed, v URLs: youtube.com/live/ID, /shorts/ID, /embed/ID, /v/ID
+    if (u.hostname.includes('youtube.com')) {
+      const pathMatch = u.pathname.match(/^\/(live|shorts|embed|v)\/([a-zA-Z0-9_-]+)/);
+      if (pathMatch) return pathMatch[2];
+    }
+    // Short URL: youtu.be/VIDEO_ID
     if (u.hostname === 'youtu.be') {
       return u.pathname.slice(1).split('?')[0] || null;
     }
@@ -447,16 +461,18 @@ function renderQueue(queue) {
 
 function saveQueue(queue) {
   currentQueue = queue;
-  chrome.runtime.sendMessage({ type: 'SET_QUEUE', queue }, () => {
-    if (chrome.runtime.lastError) return;
+  // Write directly to storage for reliability, then notify background
+  chrome.storage.local.set({ videoQueue: queue }, () => {
     renderQueue(queue);
+    // Also notify background so it can broadcast QUEUE_CHANGED to content scripts
+    chrome.runtime.sendMessage({ type: 'SET_QUEUE', queue }).catch(() => {});
   });
 }
 
 function loadQueue() {
-  chrome.runtime.sendMessage({ type: 'GET_QUEUE' }, (resp) => {
-    if (chrome.runtime.lastError) return;
-    currentQueue = resp?.queue || [];
+  // Read directly from storage — no service-worker round-trip
+  chrome.storage.local.get('videoQueue', (data) => {
+    currentQueue = data.videoQueue || [];
     renderQueue(currentQueue);
   });
 }

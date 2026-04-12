@@ -157,6 +157,23 @@
         visibility: visible !important;
         opacity: 1 !important;
       }
+      /* Ensure our own overlays are never hidden by the blanket rules above */
+      #yt-queue-homepage {
+        display: block !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
+        opacity: 1 !important;
+      }
+      #yt-not-in-queue-overlay,
+      #${BANNER_ID},
+      #${BLOCKER_ID},
+      #yt-queue-all-done,
+      #yt-focus-limit-blocker {
+        display: flex !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
+        opacity: 1 !important;
+      }
     `;
   }
 
@@ -214,9 +231,17 @@
 
   let domObserver = null;
 
+  // IDs of our own overlay elements — never hide these
+  const OWN_OVERLAY_IDS = new Set([
+    'yt-queue-homepage', 'yt-not-in-queue-overlay', 'yt-queue-all-done',
+    'yt-focus-god-banner', 'yt-focus-god-blocker', 'yt-focus-limit-blocker',
+  ]);
+
   function scanAndHide(root) {
     const selectors = selectorsForMode(currentMode);
     if (!selectors.length) return;
+    // Never hide our own overlays
+    if (root instanceof Element && OWN_OVERLAY_IDS.has(root.id)) return;
     if (shouldBlock(root)) { forceHide(root); return; }
     selectors.forEach((sel) => {
       try { root.querySelectorAll(sel).forEach(forceHide); } catch (_) {}
@@ -229,6 +254,14 @@
       for (const m of mutations) {
         for (const node of m.addedNodes) {
           if (node.nodeType === 1) scanAndHide(node);
+        }
+        // If YouTube's SPA removed our queue overlay, re-show it
+        for (const node of m.removedNodes) {
+          if (node.nodeType === 1 && node.id === QUEUE_HOME_ID) {
+            if ((currentMode === 'advanced' || currentMode === 'god') && isHomepage()) {
+              setTimeout(() => showQueueHomepage(), 100);
+            }
+          }
         }
       }
     });
@@ -673,17 +706,25 @@
     title.textContent = 'GOD MODE';
     title.style.cssText = 'font-size:34px;font-weight:800;letter-spacing:2px;margin-bottom:14px;color:#ff5b7a;';
     const msg = document.createElement('div');
-    msg.textContent = 'You left fullscreen. Return to fullscreen to keep watching — the video will only unlock once it finishes.';
+    msg.textContent = 'God Mode requires fullscreen. Click below to enter fullscreen — the video will only unlock once it finishes.';
     msg.style.cssText = 'font-size:15px;color:#ccc;line-height:1.55;margin-bottom:26px;';
     const btn = document.createElement('button');
-    btn.textContent = 'Re-enter Fullscreen';
+    btn.textContent = 'Enter Fullscreen';
     btn.style.cssText = 'background:#b00020;color:#fff;border:none;padding:12px 32px;font-size:15px;font-weight:600;border-radius:8px;cursor:pointer;font-family:inherit;';
     btn.addEventListener('click', () => {
+      // This click IS a user gesture — fullscreen will work here
       const player = document.querySelector('.html5-video-player')
                   || document.querySelector('#movie_player')
                   || document.documentElement;
       if (player && player.requestFullscreen) {
-        player.requestFullscreen().catch(() => {});
+        player.requestFullscreen().then(() => {
+          const v = document.querySelector('video');
+          if (v && v.paused && !v.ended) v.play().catch(() => {});
+        }).catch(() => {
+          // Last resort: click YouTube's own fullscreen button
+          const fsBtn = document.querySelector('.ytp-fullscreen-button');
+          if (fsBtn) fsBtn.click();
+        });
       }
     });
     box.appendChild(title);
@@ -717,6 +758,8 @@
           try { v.currentTime = targetTime; } catch (_) {}
         }
         v.play().catch(() => {});
+        // Also enter fullscreen on resume
+        autoEnterFullscreen();
         return;
       }
       if (++attempts < 40) setTimeout(seek, 500);
@@ -760,7 +803,16 @@
     if (watchTickAccum > 0) {
       const secs = watchTickAccum;
       watchTickAccum = 0;
-      chrome.runtime.sendMessage({ type: 'WATCH_TICK', seconds: secs }).catch(() => {});
+      // Try service worker first, fall back to direct storage write
+      chrome.runtime.sendMessage({ type: 'WATCH_TICK', seconds: secs }).catch(() => {
+        // Service worker sleeping — write directly to storage
+        const key = new Date().toISOString().slice(0, 10);
+        chrome.storage.local.get('watchStats', (data) => {
+          const stats = data.watchStats || {};
+          stats[key] = (stats[key] || 0) + secs;
+          chrome.storage.local.set({ watchStats: stats });
+        });
+      });
     }
   }
 
@@ -860,9 +912,9 @@
   }
 
   function loadQueue() {
-    chrome.runtime.sendMessage({ type: 'GET_QUEUE' }, (resp) => {
-      if (chrome.runtime.lastError) return;
-      currentQueue = resp?.queue || [];
+    // Read directly from storage — no service-worker round-trip
+    chrome.storage.local.get('videoQueue', (data) => {
+      currentQueue = data.videoQueue || [];
       checkQueueHomepage();
       checkVideoRestriction();
       applyQueueSearchFilter();
@@ -874,95 +926,101 @@
   const QUEUE_HOME_ID = 'yt-queue-homepage';
 
   function showQueueHomepage() {
-    let el = document.getElementById(QUEUE_HOME_ID);
-    if (!el) {
-      el = document.createElement('div');
-      el.id = QUEUE_HOME_ID;
-      el.style.cssText = [
-        'position:fixed', 'inset:0', 'background:#0f0f0f',
-        'z-index:10000', 'overflow-y:auto',
-        'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
-        'padding:24px',
-      ].join(';');
-      (document.body || document.documentElement).appendChild(el);
-    }
+    // Remove any stale instance first
+    hideQueueHomepage();
 
-    el.innerHTML = '';
+    const host = document.createElement('div');
+    host.id = QUEUE_HOME_ID;
+    // Attach to <html> (not body) to avoid YouTube's body-level transforms/stacking
+    // that can break position:fixed overlays.
+    host.style.cssText = [
+      'position:fixed', 'top:0', 'left:0', 'width:100vw', 'height:100vh',
+      'background:#0f0f0f', 'z-index:2147483647', 'overflow-y:auto',
+      'font-family:-apple-system,Segoe UI,Roboto,sans-serif',
+      'padding:24px', 'box-sizing:border-box',
+    ].join(' !important;') + ' !important;';
 
-    const header = document.createElement('div');
-    header.style.cssText = 'max-width:920px;margin:0 auto 24px;display:flex;align-items:center;justify-content:space-between;';
     const modeBadgeColor = currentMode === 'god' ? '#ff5b7a' : '#f5b454';
-    header.innerHTML =
+    const modeLabel = currentMode === 'god' ? 'God Mode' : 'Advanced Mode';
+
+    let html = `<div style="max-width:920px;margin:0 auto 24px;display:flex;align-items:center;justify-content:space-between;">` +
       `<div style="display:flex;align-items:center;gap:10px;">` +
         `<svg width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#FF0000"/><polygon points="9.5,7.5 9.5,16.5 17,12" fill="white"/></svg>` +
         `<span style="font-size:20px;font-weight:700;color:#f1f1f1;">My Queue</span>` +
       `</div>` +
-      `<span style="font-size:11px;font-weight:700;color:${modeBadgeColor};letter-spacing:1px;text-transform:uppercase;">${currentMode === 'god' ? 'God Mode' : 'Advanced Mode'}</span>`;
-    el.appendChild(header);
+      `<span style="font-size:11px;font-weight:700;color:${modeBadgeColor};letter-spacing:1px;text-transform:uppercase;">${modeLabel}</span>` +
+    `</div>`;
 
     if (!currentQueue.length) {
-      const empty = document.createElement('div');
-      empty.style.cssText = 'max-width:920px;margin:80px auto;text-align:center;color:#717171;';
-      empty.innerHTML =
-        `<div style="font-size:48px;margin-bottom:16px;">📋</div>` +
-        `<div style="font-size:18px;font-weight:600;margin-bottom:8px;color:#aaa;">Queue is empty</div>` +
-        `<div style="font-size:14px;">Add videos from the extension popup</div>`;
-      el.appendChild(empty);
-      return;
+      html +=
+        `<div style="max-width:920px;margin:80px auto;text-align:center;color:#717171;">` +
+          `<div style="font-size:48px;margin-bottom:16px;">📋</div>` +
+          `<div style="font-size:18px;font-weight:600;margin-bottom:8px;color:#aaa;">Queue is empty</div>` +
+          `<div style="font-size:14px;">Add videos from the extension popup → Queue tab</div>` +
+        `</div>`;
+    } else {
+      html += `<div style="max-width:920px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">`;
+      currentQueue.forEach((item, idx) => {
+        const watchedStyle = item.watched ? 'opacity:0.5;' : 'cursor:pointer;';
+        const watchedBadge = item.watched
+          ? `<div style="position:absolute;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;"><span style="font-size:36px;color:#4caf50;">✓</span></div>`
+          : '';
+        html +=
+          `<div class="yt-queue-card" data-idx="${idx}" data-watched="${item.watched ? '1' : '0'}" style="background:#1a1a1a;border-radius:12px;overflow:hidden;border:1px solid #272727;${watchedStyle}">` +
+            `<div style="position:relative;">` +
+              `<img src="${item.thumbnail}" alt="" style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block;" />` +
+              watchedBadge +
+            `</div>` +
+            `<div style="padding:12px;">` +
+              `<div style="font-size:14px;font-weight:600;color:#f1f1f1;line-height:1.4;margin-bottom:4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${item.title.replace(/</g, '&lt;')}</div>` +
+              `<div style="font-size:12px;color:#aaa;">${item.channel.replace(/</g, '&lt;')}</div>` +
+            `</div>` +
+          `</div>`;
+      });
+      html += `</div>`;
     }
 
-    const grid = document.createElement('div');
-    grid.style.cssText = 'max-width:920px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;';
+    host.innerHTML = html;
 
-    currentQueue.forEach((item) => {
-      const card = document.createElement('div');
-      card.style.cssText = [
-        'background:#1a1a1a', 'border-radius:12px', 'overflow:hidden',
-        'border:1px solid #272727', 'transition:transform 0.15s,box-shadow 0.15s',
-        item.watched ? 'opacity:0.5' : 'cursor:pointer',
-      ].join(';');
-
-      const thumbWrap = document.createElement('div');
-      thumbWrap.style.cssText = 'position:relative;';
-      thumbWrap.innerHTML =
-        `<img src="${item.thumbnail}" alt="" style="width:100%;aspect-ratio:16/9;object-fit:cover;display:block;" />` +
-        (item.watched
-          ? `<div style="position:absolute;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;"><span style="font-size:36px;color:#4caf50;">✓</span></div>`
-          : '');
-
-      const info = document.createElement('div');
-      info.style.cssText = 'padding:12px;';
-      info.innerHTML =
-        `<div style="font-size:14px;font-weight:600;color:#f1f1f1;line-height:1.4;margin-bottom:4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${item.title.replace(/</g, '&lt;')}</div>` +
-        `<div style="font-size:12px;color:#aaa;">${item.channel.replace(/</g, '&lt;')}</div>`;
-
-      card.appendChild(thumbWrap);
-      card.appendChild(info);
-
-      if (!item.watched) {
-        card.addEventListener('mouseenter', () => {
-          card.style.transform = 'scale(1.02)';
-          card.style.boxShadow = '0 8px 24px rgba(0,0,0,0.5)';
-        });
-        card.addEventListener('mouseleave', () => {
-          card.style.transform = '';
-          card.style.boxShadow = '';
-        });
-        card.addEventListener('click', () => {
-          hideQueueHomepage(); // remove overlay before YouTube mounts the player
+    // Attach click handlers to cards
+    host.querySelectorAll('.yt-queue-card[data-watched="0"]').forEach((card) => {
+      const idx = parseInt(card.dataset.idx, 10);
+      const item = currentQueue[idx];
+      if (!item) return;
+      card.addEventListener('mouseenter', () => {
+        card.style.transform = 'scale(1.02)';
+        card.style.boxShadow = '0 8px 24px rgba(0,0,0,0.5)';
+      });
+      card.addEventListener('mouseleave', () => {
+        card.style.transform = '';
+        card.style.boxShadow = '';
+      });
+      card.addEventListener('click', () => {
+        hideQueueHomepage();
+        if (currentMode === 'god') {
+          const fsTarget = document.documentElement;
+          fsTarget.requestFullscreen().then(() => {
+            location.href = item.url;
+          }).catch(() => {
+            location.href = item.url;
+          });
+        } else {
           location.href = item.url;
-        });
-      }
-
-      grid.appendChild(card);
+        }
+      });
     });
 
-    el.appendChild(grid);
+    // Append to <html> to escape any stacking context created by YouTube on <body>
+    document.documentElement.appendChild(host);
+    document.body.style.overflow = 'hidden';
   }
 
   function hideQueueHomepage() {
     const el = document.getElementById(QUEUE_HOME_ID);
-    if (el) el.remove();
+    if (el) {
+      el.remove();
+      if (document.body) document.body.style.overflow = '';
+    }
   }
 
   function checkQueueHomepage() {
@@ -970,11 +1028,29 @@
       hideQueueHomepage();
       return;
     }
-    if (!isHomepage() || !hasActiveQueue()) {
+    if (!isHomepage()) {
       hideQueueHomepage();
       return;
     }
+    // Always re-read from storage to get the freshest queue data, then show
+    // the overlay regardless of whether queue has items (empty state is shown).
+    chrome.storage.local.get('videoQueue', (data) => {
+      currentQueue = data.videoQueue || [];
+      showQueueHomepage();
+    });
+    // Also show immediately with whatever we have in memory (avoids flash of blank page)
     showQueueHomepage();
+    // Re-check after delays — YouTube's SPA may remove/re-render body content
+    const ensureOverlay = () => {
+      if ((currentMode === 'advanced' || currentMode === 'god') && isHomepage()) {
+        if (!document.getElementById(QUEUE_HOME_ID)) {
+          showQueueHomepage();
+        }
+      }
+    };
+    setTimeout(ensureOverlay, 500);
+    setTimeout(ensureOverlay, 1500);
+    setTimeout(ensureOverlay, 3500);
   }
 
   // ─── Video restriction overlay ────────────────────────────────────────────
@@ -1054,23 +1130,64 @@
   function autoEnterFullscreen() {
     if (!location.pathname.startsWith('/watch')) return;
     if (document.fullscreenElement) return;
+
     let attempts = 0;
     const tryFs = () => {
       if (document.fullscreenElement) return;
+      // Try clicking YouTube's own fullscreen button
+      const btn = document.querySelector('.ytp-fullscreen-button');
+      if (btn) {
+        btn.click();
+        // Check if it actually worked after a short delay
+        setTimeout(() => {
+          if (!document.fullscreenElement) {
+            // Try the player's internal API
+            const player = document.querySelector('#movie_player');
+            if (player && typeof player.toggleFullscreen === 'function') {
+              try { player.toggleFullscreen(); } catch (_) {}
+            }
+          }
+          // After all attempts, if still not fullscreen, show the blocker
+          // so user can click to enter fullscreen (requires user gesture)
+          setTimeout(() => {
+            if (!document.fullscreenElement && currentMode === 'god') {
+              godWaitingFullscreen = true;
+              const v = document.querySelector('video');
+              if (v && !v.ended) v.pause();
+              showGodBlocker();
+            }
+          }, 1000);
+        }, 500);
+        return;
+      }
+      // Fallback: try requestFullscreen on the player element
       const player = document.querySelector('.html5-video-player')
                   || document.querySelector('#movie_player');
       if (player && player.requestFullscreen) {
         player.requestFullscreen().catch(() => {
-          const btn = document.querySelector('.ytp-fullscreen-button');
-          if (btn) btn.click();
+          // Fullscreen requires user gesture — show blocker as fallback
+          if (currentMode === 'god') {
+            godWaitingFullscreen = true;
+            const v = document.querySelector('video');
+            if (v && !v.ended) v.pause();
+            showGodBlocker();
+          }
         });
         return;
       }
-      const btn = document.querySelector('.ytp-fullscreen-button');
-      if (btn) { btn.click(); return; }
-      if (++attempts < 20) setTimeout(tryFs, 500);
+      if (++attempts < 20) {
+        setTimeout(tryFs, 400);
+      } else {
+        // Exhausted attempts — show blocker so user can click to enter fullscreen
+        if (currentMode === 'god') {
+          godWaitingFullscreen = true;
+          const v = document.querySelector('video');
+          if (v && !v.ended) v.pause();
+          showGodBlocker();
+        }
+      }
     };
-    setTimeout(tryFs, 1200);
+    setTimeout(tryFs, 300);
   }
 
   // ─── Queue watch completion ───────────────────────────────────────────────
@@ -1181,6 +1298,7 @@
 
     if (mode === 'god') {
       startGodLock();
+      autoEnterFullscreen();
     } else if (prev === 'god') {
       stopGodLock();
     }
@@ -1192,33 +1310,48 @@
   }
 
   function loadAndApply() {
-    chrome.runtime.sendMessage({ type: 'GET_STATE' }, (response) => {
-      if (chrome.runtime.lastError) return;
-      const mode = response?.mode ?? 'off';
-      applyState(mode);
-      if (mode === 'god' && response?.godState) {
-        tryResumeFromStorage(response.godState);
-      } else if (mode === 'god' && location.pathname.startsWith('/watch') && !response?.godState) {
-        // Fresh God mode session navigated here by popup — auto-enter fullscreen.
-        autoEnterFullscreen();
+    // Read all state INCLUDING queue directly from storage — avoids MV3 service-worker sleep issues
+    chrome.storage.local.get(
+      ['mode', 'godState', 'sessionAlertMins', 'dailyLimitMins', 'watchStats', 'videoQueue'],
+      (data) => {
+        // Load queue FIRST so checkQueueHomepage() inside applyState has data
+        currentQueue = data.videoQueue || [];
+
+        const mode = data.mode ?? 'off';
+        applyState(mode);
+
+        if (mode === 'god' && data.godState) {
+          tryResumeFromStorage(data.godState);
+        }
+
+        sessionAlertMins = data.sessionAlertMins ?? 0;
+        dailyLimitMins = data.dailyLimitMins ?? 0;
+
+        startWatchTracking();
+
+        // Check if daily limit already reached
+        if (dailyLimitMins > 0) {
+          const todayKey = new Date().toISOString().slice(0, 10);
+          const todaySecs = (data.watchStats || {})[todayKey] || 0;
+          if (todaySecs >= dailyLimitMins * 60) showLimitBlocker();
+          else hideLimitBlocker();
+        } else {
+          hideLimitBlocker();
+        }
       }
-      if (response?.prefs) {
-        sessionAlertMins = response.prefs.sessionAlertMins ?? 0;
-        dailyLimitMins = response.prefs.dailyLimitMins ?? 0;
-      }
-      startWatchTracking();
-      if (response?.limitReachedToday) showLimitBlocker();
-      else hideLimitBlocker();
-      loadQueue();
-    });
+    );
   }
 
   // ─── Message listener ─────────────────────────────────────────────────────
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'STATE_CHANGED') {
-      applyState(message.mode);
-      startWatchTracking(); // ensure tracking runs after mode change or re-injection
+      // Load queue from storage before applying state so the homepage overlay works
+      chrome.storage.local.get('videoQueue', (data) => {
+        currentQueue = data.videoQueue || [];
+        applyState(message.mode);
+        startWatchTracking();
+      });
     }
     if (message.type === 'LIMIT_REACHED') showLimitBlocker();
     if (message.type === 'QUEUE_CHANGED') {
@@ -1235,7 +1368,7 @@
     // Responding here prevents a catch() → reinjectContentScript on a healthy tab.
   });
 
-  // Sync prefs live when changed from the popup
+  // Sync prefs and queue live when changed from the popup
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.sessionAlertMins) {
@@ -1245,6 +1378,25 @@
     if (changes.dailyLimitMins) {
       dailyLimitMins = changes.dailyLimitMins.newValue ?? 0;
       if (dailyLimitMins === 0) hideLimitBlocker();
+    }
+    // Pick up queue changes written directly to storage by the popup
+    if (changes.videoQueue) {
+      currentQueue = changes.videoQueue.newValue || [];
+      checkQueueHomepage();
+      checkVideoRestriction();
+      applyQueueSearchFilter();
+    }
+    // Pick up mode changes written directly to storage by the popup
+    if (changes.mode) {
+      const newMode = changes.mode.newValue ?? 'off';
+      if (newMode !== currentMode) {
+        // Always load queue from storage before applying state
+        chrome.storage.local.get('videoQueue', (data) => {
+          currentQueue = data.videoQueue || [];
+          applyState(newMode);
+          startWatchTracking();
+        });
+      }
     }
   });
 
